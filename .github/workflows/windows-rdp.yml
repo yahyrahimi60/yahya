@@ -1,1 +1,59 @@
+name: Windows Cloud RDP
 
+on:
+  workflow\_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: 1. Enable Remote Desktop &amp; Firewall
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+      - name: 2. Create Admin Account
+        env:
+          RDP\_PASSWORD: ${{ secrets.RDP\_PASSWORD }}
+        run: |
+          if (-not $Env:RDP\_PASSWORD) {
+            Write-Error "RDP\_PASSWORD secret is not set."
+            exit 1
+          }
+          $Password = ConvertTo-SecureString $Env:RDP\_PASSWORD -AsPlainText -Force
+          New-LocalUser -Name "NvDAdmin" -Password $Password -PasswordNeverExpires -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Administrators" -Member "NvDAdmin" -ErrorAction SilentlyContinue
+
+      - name: 3. Install &amp; Connect Tailscale VPN
+        env:
+          TAILSCALE\_AUTHKEY: ${{ secrets.TAILSCALE\_AUTHKEY }}
+        run: |
+          if (-not $Env:TAILSCALE\_AUTHKEY) {
+            Write-Error "TAILSCALE\_AUTHKEY secret is not set."
+            exit 1
+          }
+          Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "C:\tailscale.msi"
+          Start-Process msiexec -ArgumentList "/i C:\tailscale.msi /quiet /norestart" -Wait
+
+          Start-Sleep -Seconds 5
+          &amp; "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$Env:TAILSCALE\_AUTHKEY" --hostname="github-rdp-server" --ssh=false
+          Start-Sleep -Seconds 8
+
+          $ts\_ip = &amp; "C:\Program Files\Tailscale\tailscale.exe" ip -4
+
+          Write-Host "=================================================="
+          Write-Host "  RDP SERVER READY"
+          Write-Host "  Tailscale IP : $ts\_ip"
+          Write-Host "  Username     : NvDAdmin"
+          Write-Host "  (password stored in RDP\_PASSWORD secret)"
+          Write-Host "  Connect with: mstsc /v:$ts\_ip"
+          Write-Host "=================================================="
+
+      - name: 4. Keep Server Alive
+        run: |
+          for ($i = 1; $i -le 345; $i++) {
+            Start-Sleep -Seconds 60
+            Write-Host "&#91;$i/345&#93; Server running..."
+          }
